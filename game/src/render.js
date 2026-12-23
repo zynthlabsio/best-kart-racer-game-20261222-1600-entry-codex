@@ -3,7 +3,8 @@
 // marks, the dirt shortcut, the start gantry, item boxes, shells, bananas
 // and the eight karts. Canvas 2D only, no images — every pixel is drawn.
 
-import { VIEW, WORLD, TRACK_STYLE } from './config.js';
+import { VIEW, WORLD, TRACK_STYLE, CAMERA_ZOOM } from './config.js';
+import { buildScenery, drawScenery } from './scenery.js';
 
 // Precompute the two wheel-line polylines that read as tyre marks.
 function offsetPolyline(points, offset, closed) {
@@ -42,18 +43,29 @@ function roundRect(ctx, x, y, w, h, r) {
 export function drawWorld(ctx, race, time) {
   const track = race.track;
   const cam = race.camera;
+  // v2: the camera zooms in (CAMERA_ZOOM) so karts read big and frames
+  // stay dense. Visible world size is the view divided by the zoom.
+  const vw = VIEW.width / CAMERA_ZOOM;
+  const vh = VIEW.height / CAMERA_ZOOM;
+  if (!race.scenery) race.scenery = buildScenery(track);
+  const player = race.karts[0];
+  // Boost camera shake: a few world px of jitter while boosting.
+  const shake = player.boostTime > 0 ? 5 : 0;
+  const shX = shake ? (Math.random() - 0.5) * shake : 0;
+  const shY = shake ? (Math.random() - 0.5) * shake : 0;
   ctx.save();
-  ctx.translate(-cam.x, -cam.y);
+  ctx.scale(CAMERA_ZOOM, CAMERA_ZOOM);
+  ctx.translate(-cam.x + shX, -cam.y + shY);
 
   // Grass: two-tone checker mown into the infield and outfield.
   ctx.fillStyle = TRACK_STYLE.grassA;
-  ctx.fillRect(cam.x - 40, cam.y - 40, VIEW.width + 80, VIEW.height + 80);
+  ctx.fillRect(cam.x - 40, cam.y - 40, vw + 80, vh + 80);
   ctx.fillStyle = TRACK_STYLE.grassB;
   const cell = 160;
   const x0 = Math.max(0, Math.floor(cam.x / cell) * cell);
   const y0 = Math.max(0, Math.floor(cam.y / cell) * cell);
-  for (let y = y0; y < cam.y + VIEW.height + cell; y += cell) {
-    for (let x = x0; x < cam.x + VIEW.width + cell; x += cell) {
+  for (let y = y0; y < cam.y + vh + cell; y += cell) {
+    for (let x = x0; x < cam.x + vw + cell; x += cell) {
       if (((x / cell) | 0) + ((y / cell) | 0) % 2 === 0) continue;
       if ((((x / cell) | 0) + ((y / cell) | 0)) % 2 === 0) ctx.fillRect(x, y, cell, cell);
     }
@@ -61,8 +73,8 @@ export function drawWorld(ctx, race, time) {
   // Speckle so the grass is not flat.
   ctx.fillStyle = 'rgba(0,0,0,0.05)';
   for (let i = 0; i < 90; i += 1) {
-    const sx = cam.x + ((i * 197) % VIEW.width);
-    const sy = cam.y + ((i * 311) % VIEW.height);
+    const sx = cam.x + ((i * 197) % vw);
+    const sy = cam.y + ((i * 311) % vh);
     ctx.fillRect(sx, sy, 3, 3);
   }
 
@@ -149,6 +161,10 @@ export function drawWorld(ctx, race, time) {
 
   drawStartGantry(ctx, track);
 
+  // v2: trackside dressing — trees, flags, tyre stacks, the grandstand.
+  // All pieces sit clear of the road, so they never cover the racing line.
+  drawScenery(ctx, race.scenery, time);
+
   // Item boxes: floating, pulsing, unmistakable.
   for (const box of race.boxes) {
     if (!box.active) continue;
@@ -216,6 +232,45 @@ export function drawWorld(ctx, race, time) {
   for (const kart of sorted) drawKart(ctx, kart, time);
 
   ctx.restore();
+
+  // v2: speed lines in screen space — white streaks streaming past the
+  // frame edges when the player is flat out (stronger while boosting).
+  // They sell speed in a still screenshot and in live play alike.
+  if (race.phase === 'racing' && Math.abs(player.speed) > 330) {
+    const strength = Math.min(1, (Math.abs(player.speed) - 330) / 260) * (player.boostTime > 0 ? 1 : 0.65);
+    const a = player.angle;
+    const px = Math.cos(a);
+    const py = Math.sin(a);
+    ctx.save();
+    ctx.globalAlpha = 0.28 * strength;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 16; i += 1) {
+      // Deterministic-ish placement per frame: pseudo-random from i and
+      // the frame time, so the streaks shimmer while racing.
+      const seed = (i * 2654435761 + Math.floor(time * 47) * 97) >>> 0;
+      const u = ((seed >>> 3) % 1000) / 1000; // across the screen
+      const v = ((seed >>> 11) % 1000) / 1000; // along the screen
+      const edge = i % 2 === 0;
+      const len = 34 + (seed % 50);
+      let x; let y;
+      if (edge) {
+        // Streaks along the top/bottom edges, running with the motion.
+        x = u * VIEW.width;
+        y = v < 0.5 ? 14 + v * 60 : VIEW.height - 14 - (v - 0.5) * 120;
+      } else {
+        // Streaks along the left/right edges.
+        x = v < 0.5 ? 14 + v * 60 : VIEW.width - 14 - (v - 0.5) * 120;
+        y = u * VIEW.height;
+      }
+      ctx.lineWidth = 2 + (seed % 3);
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x - px * len, y - py * len);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
 }
 
 function drawStartGantry(ctx, track) {
@@ -289,13 +344,16 @@ export function drawKart(ctx, kart, time) {
     ctx.lineTo(-44, 11 - kart.driftDir * 6);
     ctx.stroke();
   }
-  // Drift smoke puffs, big enough to read at a glance.
+  // Drift smoke puffs, big enough to read at a glance (v2: larger and
+  // trailing further back so a drift reads in a still screenshot).
   if (kart.drifting && Math.abs(kart.speed) > 60) {
-    ctx.fillStyle = 'rgba(255,255,255,0.7)';
+    ctx.fillStyle = 'rgba(255,255,255,0.75)';
     ctx.beginPath();
-    ctx.arc(-16, 13, 8 + Math.sin(time * 20) * 2, 0, Math.PI * 2);
-    ctx.arc(-16, -13, 8 + Math.cos(time * 18) * 2, 0, Math.PI * 2);
-    ctx.arc(-22, 0, 6, 0, Math.PI * 2);
+    ctx.arc(-16, 14, 12 + Math.sin(time * 20) * 2, 0, Math.PI * 2);
+    ctx.arc(-16, -14, 12 + Math.cos(time * 18) * 2, 0, Math.PI * 2);
+    ctx.arc(-26, 0, 9, 0, Math.PI * 2);
+    ctx.arc(-34, 16, 8, 0, Math.PI * 2);
+    ctx.arc(-34, -16, 8, 0, Math.PI * 2);
     ctx.fill();
   }
   // Star glow.

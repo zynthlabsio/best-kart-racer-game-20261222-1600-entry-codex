@@ -5,6 +5,12 @@
 export const VIEW = { width: 1280, height: 800 };
 export const WORLD = { width: 2000, height: 1600 };
 
+// v2: the camera zooms in so karts read big on screen and frames stay
+// dense. Visible world area is VIEW / CAMERA_ZOOM; race.js clamps the
+// camera to it and render.js scales the world by it. HUD is screen space
+// and is unaffected.
+export const CAMERA_ZOOM = 1.3;
+
 export const RACE = {
   laps: 3,
   karts: 8,

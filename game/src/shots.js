@@ -97,40 +97,84 @@ function stageGrid(race) {
 }
 
 function stageDrift(race) {
+  // v2: the old fast-forward from the grid bunched the pack into a
+  // pile-up (v1 shot 2). Instead, place the pack already spread around
+  // the top-right corner, then drive the real physics through it: the
+  // player picks up the item box at 0.42L, drifts the corner with smoke,
+  // and chases two rivals through it. Freeze mid-corner.
   startRace(race);
+  fastForward(race, (r) => r.phase === 'racing', 60 * 5);
+  const track = race.track;
+  const L = track.length;
+  // A plausible mid-race clock: lap 1, ~34 s in.
+  race.raceTime = 34.0;
   const player = race.karts[0];
-  // Race until an item box sits clearly ahead of the player, then hold a
-  // drift for a few frames so the smoke and the box share the frame.
-  // If the box gets taken before the freeze, run on to the next one.
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    fastForward(race, (r) => {
-      if (r.phase !== 'racing' || r.raceTime < 6) return false;
-      for (const box of r.boxes) {
-        if (!box.active) continue;
-        let ahead = box.s - player.prevS;
-        const L = r.track.length;
-        if (ahead < 0) ahead += L;
-        if (ahead > 240 && ahead < 420 && Math.abs(player.speed) > 220) return true;
-      }
-      return false;
-    }, 60 * 45);
-    if (race.phase !== 'racing') break;
-    for (let i = 0; i < 16; i += 1) {
-      autopilot(race, STEP);
+  placeKartAtS(player, track, 1850, -20);
+  player.speed = 360;
+  placeKartAtS(race.karts[1], track, 2220, -45); // PIP, mid-corner ahead
+  race.karts[1].speed = 350;
+  placeKartAtS(race.karts[2], track, 1750, 40); // NOVA, chasing just behind
+  race.karts[2].speed = 340;
+  placeKartAtS(race.karts[3], track, 1700, -30); // MOSS, behind the player
+  race.karts[3].speed = 330;
+  placeKartAtS(race.karts[4], track, 1200, 40);
+  race.karts[4].speed = 330;
+  placeKartAtS(race.karts[5], track, 1000, -40);
+  race.karts[5].speed = 330;
+  placeKartAtS(race.karts[6], track, 800, 40);
+  race.karts[6].speed = 330;
+  placeKartAtS(race.karts[7], track, 600, -40);
+  race.karts[7].speed = 330;
+  // Drive the corner with the autopilot; force a drift once the corner
+  // entry is reached so the smoke and skid trails share the frame with
+  // the rivals ahead. Freeze mid-corner.
+  for (let i = 0; i < 48; i += 1) {
+    autopilot(race, STEP);
+    if (player.prevS > 1960 && Math.abs(player.speed) > 150) {
       player.drifting = true;
-      stepRace(race, STEP);
+      player.driftDir = player.steer !== 0 ? Math.sign(player.steer) : 1;
     }
-    let visible = false;
-    for (const box of race.boxes) {
-      if (!box.active) continue;
-      let ahead = box.s - player.prevS;
-      if (ahead < 0) ahead += race.track.length;
-      if (ahead > 60 && ahead < 480) visible = true;
-    }
-    if (visible) break;
+    stepRace(race, STEP);
+    if (player.prevS >= 2075) break;
   }
   race.banner = null;
   race.frozen = true;
+}
+
+// Place a kart on the shortcut chord at fraction `frac` (0..1) of the
+// chord, with a sideways offset. The chord's own arc-length runs sA..sB,
+// so lap tracking stays honest.
+function placeKartOnShortcut(kart, track, frac, lateral) {
+  const pts = track.shortcut.points;
+  const segLen = [Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y), Math.hypot(pts[2].x - pts[1].x, pts[2].y - pts[1].y)];
+  const total = segLen[0] + segLen[1];
+  const d = frac * total;
+  let p;
+  let angle;
+  if (d <= segLen[0]) {
+    const t = segLen[0] === 0 ? 0 : d / segLen[0];
+    p = { x: pts[0].x + (pts[1].x - pts[0].x) * t, y: pts[0].y + (pts[1].y - pts[0].y) * t };
+    angle = Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x);
+  } else {
+    const t = segLen[1] === 0 ? 0 : (d - segLen[0]) / segLen[1];
+    p = { x: pts[1].x + (pts[2].x - pts[1].x) * t, y: pts[1].y + (pts[2].y - pts[1].y) * t };
+    angle = Math.atan2(pts[2].y - pts[1].y, pts[2].x - pts[1].x);
+  }
+  kart.x = p.x + -Math.sin(angle) * lateral;
+  kart.y = p.y + Math.cos(angle) * lateral;
+  kart.angle = angle;
+  kart.speed = 0;
+  kart.totalS = track.shortcut.sA + frac * (track.shortcut.sB - track.shortcut.sA);
+  kart.prevS = kart.totalS;
+  kart.lap = Math.max(1, Math.min(Math.floor(kart.totalS / track.length) + 1, 3));
+  kart.throttle = 0;
+  kart.steer = 0;
+  kart.drifting = false;
+  kart.driftCharge = 0;
+  kart.boostTime = 0;
+  kart.starTime = 0;
+  kart.spinTime = 0;
+  kart.item = null;
 }
 
 function stageShortcut(race) {
@@ -156,6 +200,15 @@ function stageShortcut(race) {
     stepRace(race, STEP);
     if (player.onShortcut) break;
   }
+  // v2: rivals make the overtake read — PIP ahead on the dirt, NOVA
+  // rejoining at the far mouth, MOSS chasing into the shortcut behind.
+  // (v1's frame had the player alone on an empty dirt strip.)
+  placeKartOnShortcut(race.karts[1], track, 0.52, -20);
+  race.karts[1].speed = 360;
+  placeKartOnShortcut(race.karts[2], track, 0.62, 25);
+  race.karts[2].speed = 350;
+  placeKartOnShortcut(race.karts[3], track, 0.05, 20);
+  race.karts[3].speed = 340;
   // Fresh boost, then a shell fired just before the freeze so both read
   // in-frame: flames behind the kart, shell ahead of it, dirt under it.
   player.item = 'mushroom';

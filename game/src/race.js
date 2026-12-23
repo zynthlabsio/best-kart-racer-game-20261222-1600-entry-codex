@@ -4,7 +4,7 @@
 // physics, items, shells, bananas, bumps, lap tracking and positions.
 // The camera follows the player; the banner is the big centre message.
 
-import { RACE, KART, VIEW, WORLD } from './config.js';
+import { RACE, KART, VIEW, WORLD, CAMERA_ZOOM } from './config.js';
 import { mulberry32 } from './random.js';
 import { buildTrack } from './track.js';
 import { makeKarts, resetKartOnGrid } from './kart.js';
@@ -30,6 +30,7 @@ export function createRace(seed) {
     bannerColor: '#ffffff',
     bannerAge: 0,
     camera: { x: 0, y: 0 },
+    scenery: null, // built lazily by render.js from the track (fixed seed)
     blink: true,
     blinkTime: 0,
     finishedCount: 0,
@@ -57,9 +58,13 @@ export function startRace(race) {
 }
 
 function updateCamera(race) {
+  // v2: the visible window is VIEW / CAMERA_ZOOM world px, centred on the
+  // player and clamped to the world.
+  const vw = VIEW.width / CAMERA_ZOOM;
+  const vh = VIEW.height / CAMERA_ZOOM;
   const p = race.karts[0];
-  const cx = Math.max(0, Math.min(WORLD.width - VIEW.width, p.x - VIEW.width / 2));
-  const cy = Math.max(0, Math.min(WORLD.height - VIEW.height, p.y - VIEW.height / 2));
+  const cx = Math.max(0, Math.min(WORLD.width - vw, p.x - vw / 2));
+  const cy = Math.max(0, Math.min(WORLD.height - vh, p.y - vh / 2));
   race.camera.x = cx;
   race.camera.y = cy;
 }
